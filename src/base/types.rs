@@ -9,6 +9,18 @@ pub struct ManufactureDate {
     pub year: u16,
 }
 
+impl ManufactureDate {
+    pub(crate) fn encode(&self, version: &EdidVersion) -> Result<[u8; 2], crate::EdidError> {
+        let model_year = self.week == 255 && (version.major, version.minor) >= (1, 4);
+        if !(1990..=2245).contains(&self.year) || (self.week > 53 && !model_year) {
+            return Err(crate::EdidError::ValidationError(
+                "invalid manufacture year or week for this EDID revision".into(),
+            ));
+        }
+        Ok([self.week, (self.year - 1990) as u8])
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EdidVersion {
     pub major: u8,
@@ -44,10 +56,10 @@ pub struct BaseBlock {
     pub manufacture_date: ManufactureDate,
     pub version: EdidVersion,
     pub video_input_definition: VideoInputDefinition,
-    pub extension_count: u8,
+    pub(crate) size_cm: [u8; 2],
     /// The four descriptor slots stored in the base EDID block.
     ///
     /// Empty on-wire slots are represented as [`Descriptor::Unused`].
     pub descriptors: [Descriptor; 4],
-    pub raw_block: [u8; 128],
+    pub(crate) raw_block: [u8; 128],
 }

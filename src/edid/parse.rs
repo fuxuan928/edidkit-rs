@@ -15,15 +15,15 @@ pub(crate) fn parse_edid(data: &[u8]) -> Result<Edid, EdidError> {
     let actual_extensions = (data.len() / 128).saturating_sub(1);
     let base = parse_base_block(&data[..128])?;
 
-    if usize::from(base.extension_count) != actual_extensions {
+    if usize::from(data[126]) != actual_extensions {
         return Err(EdidError::ExtensionCountMismatch {
-            expected: usize::from(base.extension_count),
+            expected: usize::from(data[126]),
             actual: actual_extensions,
         });
     }
 
     let mut extensions = Vec::with_capacity(actual_extensions);
-    for (index, block) in data[128..].chunks_exact(128).enumerate() {
+    for (index, block) in data[128..].as_chunks::<128>().0.iter().enumerate() {
         crate::utils::validate_checksum(block, index + 1)?;
 
         let extension = match block[0] {

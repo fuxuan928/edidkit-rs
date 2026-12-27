@@ -1,45 +1,26 @@
-# Releasing
+# Release checklist
 
-This project publishes to `crates.io` from GitHub Actions when a `v*` tag is pushed.
+Pushing a branch runs [CI](.github/workflows/ci.yml). Pushing a tag matching
+`v*` starts [publication to crates.io](.github/workflows/publish.yml) using the
+repository secret `CRATES_IO_TOKEN`.
 
-## Before Releasing
+## Prepare the branch
 
-1. Update the crate version in `Cargo.toml`.
-2. Review `README.md` if the release changes public APIs or examples.
-3. Run the local checks:
+1. Set the version in `Cargo.toml` and refresh `Cargo.lock`. Check the
+   [migration notes](README.md#upgrade-from-01) and [examples](examples/README.md).
+2. Run the checks below, commit the intended changes, and push the branch.
 
 ```bash
 cargo fmt --check
-cargo test --all-targets
-cargo package
-cargo publish --dry-run
+cargo test --locked --all-targets
+cargo test --locked --doc
 ```
 
-## Release Steps
+## Publish an approved release
 
-1. Commit the release changes.
-2. Push the branch to GitHub.
-3. Create and push a version tag that matches `Cargo.toml`:
-
-```bash
-git tag v0.1.0
-git push origin master
-git push origin v0.1.0
-```
-
-4. Wait for the `Publish` GitHub Actions workflow to finish.
-
-## After Releasing
-
-1. Confirm the new version appears on `https://crates.io/crates/edidkit`.
-2. Confirm documentation appears on `https://docs.rs/crate/edidkit/latest`.
-
-`docs.rs` builds automatically after a crate is published. It may take a while if the build queue is busy.
-
-If docs do not appear after the crate is visible on `crates.io`, use the `Rebuild docs` action from the crate page on `crates.io`.
-
-## GitHub Secrets
-
-The publish workflow requires this repository secret:
-
-- `CRATES_IO_TOKEN`
+1. Confirm CI passed on the intended commit. From a clean checkout run
+   `cargo package --locked` and `cargo publish --locked --dry-run`.
+2. Create a tag named `v` followed by the exact package version. Push only
+   that tag to `origin`.
+3. Check the Publish workflow, the [crate](https://crates.io/crates/edidkit)
+   and its [API reference](https://docs.rs/edidkit).

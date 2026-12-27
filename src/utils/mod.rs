@@ -61,9 +61,13 @@ pub(crate) fn parse_descriptor_text(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn validate_descriptor_text(text: &str) -> Result<(), EdidError> {
-    if !text.is_ascii() {
+    if text.is_empty()
+        || text.ends_with(' ')
+        || !text.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+    {
         return Err(EdidError::ValidationError(
-            "descriptor text must be ASCII".to_owned(),
+            "descriptor text must be printable ASCII, nonempty and without trailing spaces"
+                .to_owned(),
         ));
     }
     if text.len() > 13 {

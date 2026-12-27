@@ -13,35 +13,35 @@ pub(crate) fn write_cta861_extension(cta: &Cta861Extension) -> Result<Vec<u8>, E
         ));
     }
 
-    let old_offset = usize::from(cta.detailed_timing_offset).clamp(4, 127);
-    let mut trailing = if cta.raw_block.len() == 128 {
-        cta.raw_block[old_offset..127].to_vec()
-    } else {
-        Vec::new()
-    };
-
+    let old_offset = usize::from(cta.raw_block[2]);
+    let trailing = &cta.raw_block[old_offset.max(4)..127];
+    // Padding can be reclaimed; a timing ending in zero bytes is still 18 bytes.
+    let used = trailing
+        .chunks(18)
+        .enumerate()
+        .rev()
+        .find(|(_, chunk)| chunk.iter().any(|&byte| byte != 0))
+        .map_or(0, |(index, chunk)| index * 18 + chunk.len());
     let new_offset = 4 + data_block_bytes.len();
-    let available_trailing = 127usize.saturating_sub(new_offset);
-    if trailing.len() > available_trailing {
-        trailing.truncate(available_trailing);
+    if new_offset + used > 127 {
+        return Err(EdidError::ValidationError(
+            "CTA data blocks would displace detailed timings".into(),
+        ));
     }
 
     let mut block = vec![0_u8; 128];
-    if cta.raw_block.len() == 128 {
-        block.copy_from_slice(&cta.raw_block);
-    }
 
     block[0] = 0x02;
     block[1] = cta.revision;
-    block[2] = new_offset as u8;
+    block[2] = if old_offset == 0 && data_block_bytes.is_empty() {
+        0
+    } else {
+        new_offset as u8
+    };
     block[3] = cta.flags;
     block[4..new_offset].copy_from_slice(&data_block_bytes);
 
-    let trailing_end = new_offset + trailing.len();
-    block[new_offset..trailing_end].copy_from_slice(&trailing);
-    for byte in &mut block[trailing_end..127] {
-        *byte = 0;
-    }
+    block[new_offset..new_offset + used].copy_from_slice(&trailing[..used]);
 
     fix_checksum(&mut block);
     Ok(block)
@@ -80,6 +80,15 @@ fn serialize_data_block(block: &DataBlock) -> Result<(u8, Vec<u8>), EdidError> {
         DataBlock::Vendor(vendor) => Ok((0x03, serialize_vendor_block(vendor))),
         DataBlock::SpeakerAllocation(block) => Ok((0x04, block.bytes.clone())),
         DataBlock::HdrStaticMetadata(block) => {
+            if (block.desired_content_max_frame_average_luminance.is_some()
+                && block.desired_content_max_luminance.is_none())
+                || (block.desired_content_min_luminance.is_some()
+                    && block.desired_content_max_frame_average_luminance.is_none())
+            {
+                return Err(EdidError::ValidationError(
+                    "HDR luminance fields must be consecutive".into(),
+                ));
+            }
             let mut payload = vec![
                 0x06,
                 block.electro_optical_transfer_functions,

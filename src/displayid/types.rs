@@ -31,5 +31,5 @@ pub struct DisplayIdExtension {
     pub product_type: u8,
     pub extension_count: u8,
     pub data_blocks: Vec<DisplayIdDataBlock>,
-    pub raw_block: Vec<u8>,
+    pub(crate) raw_block: Vec<u8>,
 }

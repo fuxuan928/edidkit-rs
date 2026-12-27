@@ -31,7 +31,7 @@ pub(crate) fn parse_base_block(block: &[u8]) -> Result<BaseBlock, EdidError> {
     let video_input_definition = parse_video_input_definition(&version, block[20]);
 
     let mut descriptors = Vec::with_capacity(4);
-    for chunk in block[54..126].chunks_exact(18) {
+    for chunk in block[54..126].as_chunks::<18>().0 {
         descriptors.push(parse_descriptor(chunk)?);
     }
     let descriptors = descriptors
@@ -45,13 +45,16 @@ pub(crate) fn parse_base_block(block: &[u8]) -> Result<BaseBlock, EdidError> {
         manufacture_date,
         version,
         video_input_definition,
-        extension_count: block[126],
+        size_cm: [block[21], block[22]],
         descriptors,
         raw_block,
     })
 }
 
-fn parse_video_input_definition(version: &EdidVersion, value: u8) -> VideoInputDefinition {
+pub(super) fn parse_video_input_definition(
+    version: &EdidVersion,
+    value: u8,
+) -> VideoInputDefinition {
     if (value & 0x80) == 0 {
         return VideoInputDefinition::Analog(AnalogVideoInput {
             separate_sync_supported: (value & 0x08) != 0,

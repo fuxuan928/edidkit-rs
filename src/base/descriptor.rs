@@ -7,7 +7,9 @@ pub struct DetailedTiming {
     pub horizontal_blanking: u16,
     pub vertical_active: u16,
     pub vertical_blanking: u16,
-    pub raw: [u8; 18],
+    pub image_width_mm: u16,
+    pub image_height_mm: u16,
+    raw: [u8; 18],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,12 +19,12 @@ pub struct RangeLimits {
     pub min_horizontal_khz: u8,
     pub max_horizontal_khz: u8,
     pub max_pixel_clock_mhz: u16,
-    pub raw: [u8; 18],
+    raw: [u8; 18],
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Descriptor {
-    /// An empty 18-byte descriptor slot (`00 00 ... 00`).
+    /// A standard dummy descriptor (0x10) or an all-zero vacant slot.
     Unused,
     DetailedTiming(DetailedTiming),
     MonitorName(String),
@@ -41,7 +43,7 @@ pub(crate) fn parse_descriptor(bytes: &[u8]) -> Result<Descriptor, EdidError> {
     let mut raw = [0_u8; 18];
     raw.copy_from_slice(bytes);
 
-    if raw == [0_u8; 18] {
+    if raw == [0_u8; 18] || raw == DUMMY {
         return Ok(Descriptor::Unused);
     }
 
@@ -62,6 +64,8 @@ pub(crate) fn parse_descriptor(bytes: &[u8]) -> Result<Descriptor, EdidError> {
             horizontal_blanking,
             vertical_active,
             vertical_blanking,
+            image_width_mm: u16::from(bytes[12]) | (u16::from(bytes[14] >> 4) << 8),
+            image_height_mm: u16::from(bytes[13]) | (u16::from(bytes[14] & 15) << 8),
             raw,
         }));
     }
@@ -85,13 +89,54 @@ pub(crate) fn parse_descriptor(bytes: &[u8]) -> Result<Descriptor, EdidError> {
     }
 }
 
+const DUMMY: [u8; 18] = [0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+fn pair(a: u16, b: u16) -> Result<[u8; 3], EdidError> {
+    if a > 4095 || b > 4095 {
+        return Err(EdidError::ValidationError(
+            "timing value exceeds 12 bits".into(),
+        ));
+    }
+    Ok([a as u8, b as u8, ((a >> 8) << 4 | b >> 8) as u8])
+}
+
 pub(crate) fn write_descriptor(descriptor: &Descriptor) -> Result<[u8; 18], EdidError> {
     match descriptor {
-        Descriptor::Unused => Ok([0_u8; 18]),
-        Descriptor::DetailedTiming(timing) => Ok(timing.raw),
+        Descriptor::Unused => Ok(DUMMY),
+        Descriptor::DetailedTiming(timing) => {
+            let clock = timing.pixel_clock_khz;
+            if clock == 0 || clock % 10 != 0 || clock / 10 > u32::from(u16::MAX) {
+                return Err(EdidError::ValidationError(
+                    "invalid pixel clock in 10 kHz units".into(),
+                ));
+            }
+            let mut bytes = timing.raw;
+            bytes[..2].copy_from_slice(&((clock / 10) as u16).to_le_bytes());
+            bytes[2..5]
+                .copy_from_slice(&pair(timing.horizontal_active, timing.horizontal_blanking)?);
+            bytes[5..8].copy_from_slice(&pair(timing.vertical_active, timing.vertical_blanking)?);
+            bytes[12..15].copy_from_slice(&pair(timing.image_width_mm, timing.image_height_mm)?);
+            Ok(bytes)
+        }
         Descriptor::MonitorName(name) => write_text_descriptor(0xfc, name),
         Descriptor::MonitorSerial(serial) => write_text_descriptor(0xff, serial),
-        Descriptor::RangeLimits(range) => Ok(range.raw),
+        Descriptor::RangeLimits(range) => {
+            let clock = range.max_pixel_clock_mhz;
+            if clock % 10 != 0 || clock > 2550 {
+                return Err(EdidError::ValidationError(
+                    "invalid range clock in 10 MHz units".into(),
+                ));
+            }
+            let mut bytes = range.raw;
+            bytes[5..10].copy_from_slice(&[
+                range.min_vertical_hz,
+                range.max_vertical_hz,
+                range.min_horizontal_khz,
+                range.max_horizontal_khz,
+                (clock / 10) as u8,
+            ]);
+            Ok(bytes)
+        }
         Descriptor::Unknown(raw) => Ok(*raw),
     }
 }

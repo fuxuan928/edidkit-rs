@@ -72,12 +72,189 @@ const EDID_600M_U2418: [u8; 128] = [
 ];
 
 #[test]
+fn input_edits_do_not_mask_invalid_bit_depth_or_interface() {
+    let mut doc = Edid::parse(&EDID_FORCE_GBR24).unwrap();
+    doc.base.version.minor = 4;
+    for (depth, interface) in [(9, 1), (8, 16)] {
+        let VideoInputDefinition::Digital(input) = &mut doc.base.video_input_definition else {
+            panic!()
+        };
+        input.color_bit_depth = Some(depth);
+        input.interface = Some(interface);
+        assert!(doc.validate().is_err());
+    }
+}
+
+#[test]
+fn empty_cta_can_round_trip_and_grow() {
+    let mut bytes = EDID_FORCE_GBR24;
+    bytes[130..].fill(0);
+    fix_checksum((&mut bytes[128..]).try_into().unwrap());
+    let mut edid = Edid::parse(&bytes).unwrap();
+    assert_eq!(edid.to_bytes().unwrap(), bytes);
+    let ExtensionBlock::Cta861(cta) = &mut edid.extensions[0] else {
+        panic!()
+    };
+    cta.add_video_vic(16);
+    assert_eq!(&edid.to_bytes().unwrap()[130..135], &[6, 0, 0x41, 16, 0]);
+}
+
+#[test]
+fn identity_round_trips_with_checked_dimensions_and_date() {
+    let mut edid = Edid::parse(&EDID_600M_U2418).unwrap();
+    let mut identity = edid.identity();
+    identity.product.manufacturer_id = "DEL".into();
+    identity.product.monitor_name = Some("DELL U2723QE".into());
+    identity.product.monitor_serial = Some("TEST123".into());
+    identity.manufacture_date.year = 2021;
+    identity.manufacture_date.week = 52;
+    identity.size_mm = Some((597, 336));
+    edid.set_identity(&identity).unwrap();
+    edid.validate().unwrap();
+    let bytes = edid.to_bytes().unwrap();
+    assert_eq!(&bytes[21..23], &[60, 34]);
+    assert_eq!(&bytes[66..69], &[0x55, 0x50, 0x21]);
+    assert_eq!(Edid::parse(&bytes).unwrap().identity(), identity);
+    for (week, year, width) in [
+        (54, 2021, 597),
+        (1, 1989, 597),
+        (1, 2246, 597),
+        (1, 2021, 0),
+        (1, 2021, 2555),
+    ] {
+        let mut invalid = identity.clone();
+        invalid.product.monitor_name = Some("Invalid".into());
+        invalid.manufacture_date.week = week;
+        invalid.manufacture_date.year = year;
+        invalid.size_mm = Some((width, 336));
+        assert!(edid.set_identity(&invalid).is_err());
+        assert_eq!(edid.identity(), identity);
+    }
+}
+
+#[test]
+fn removed_serial_frees_a_slot_for_a_name_in_one_operation() {
+    let mut edid = Edid::parse(&EDID_FORCE_GBR24).unwrap();
+    let mut identity = edid.identity();
+    identity.product.monitor_name = None;
+    identity.product.monitor_serial = Some("1234".into());
+    edid.set_identity(&identity).unwrap();
+    identity.product.monitor_serial = None;
+    identity.product.monitor_name = Some("Back".into());
+    edid.set_identity(&identity).unwrap();
+    assert_eq!(
+        Edid::parse(&edid.to_bytes().unwrap()).unwrap().identity(),
+        identity
+    );
+}
+
+#[test]
+fn edits_do_not_normalize_unrelated_bytes() {
+    let mut bytes = EDID_FORCE_GBR24;
+    bytes[20] = 0x6f;
+    bytes[101..108].fill(0);
+    fix_checksum((&mut bytes[..128]).try_into().unwrap());
+    let mut edid = Edid::parse(&bytes).unwrap();
+    edid.set_product_code(0);
+    let edited = edid.to_bytes().unwrap();
+    assert_eq!(edited[12..127], bytes[12..127]);
+    assert_eq!(edited[128..], bytes[128..]);
+}
+
+#[test]
+fn displayid_edits_cannot_silently_disappear() {
+    let mut edid = Edid::parse(&make_displayid_sample()).unwrap();
+    let ExtensionBlock::DisplayId(block) = &mut edid.extensions[0] else {
+        panic!()
+    };
+    block.product_type = 5;
+    assert!(edid.validate().is_err());
+}
+
+#[test]
+fn canonical_dummy_slots_can_hold_a_name_and_serial() {
+    let mut edid = Edid::parse(&EDID_600M_U2418).unwrap();
+    edid.set_monitor_name("DELL U2723QE").unwrap();
+    edid.set_monitor_serial("ABC1234").unwrap();
+    let bytes = edid.to_bytes().unwrap();
+    assert_eq!(&bytes[54..90], &EDID_600M_U2418[54..90]);
+    assert_eq!(Edid::parse(&bytes).unwrap().product(), edid.product());
+}
+
+#[test]
+fn failed_product_changes_are_atomic() {
+    let mut edid = Edid::parse(&EDID_FORCE_GBR24).unwrap();
+    let mut product = edid.product();
+    product.product_code = 1;
+    product.monitor_name = Some("Updated".into());
+    product.monitor_serial = Some("ABC1234".into());
+    assert!(edid.set_product(&product).is_err());
+    assert_eq!(edid.to_bytes().unwrap(), EDID_FORCE_GBR24);
+}
+
+#[test]
+fn rejects_text_that_cannot_round_trip() {
+    let mut edid = Edid::parse(&EDID_FORCE_GBR24).unwrap();
+    for invalid in ["A\nB", "A\0B", "A\t", "A ", "", " "] {
+        assert!(edid.set_monitor_name(invalid).is_err(), "{invalid:?}");
+    }
+}
+
+#[test]
+fn derives_extension_count_from_serialized_blocks() {
+    let mut edid = Edid::parse(&EDID_FORCE_GBR24).unwrap();
+    edid.extensions.clear();
+    let bytes = edid.to_bytes().unwrap();
+    assert!(Edid::parse(&bytes).unwrap().extensions.is_empty());
+    edid.extensions.push(ExtensionBlock::Unknown(vec![0; 2]));
+    assert!(edid.to_bytes().is_err());
+}
+
+#[test]
+fn timing_edits_are_encoded_and_checked() {
+    let mut edid = Edid::parse(&EDID_FORCE_GBR24).unwrap();
+    let Descriptor::DetailedTiming(dtd) = &mut edid.base.descriptors[0] else {
+        panic!()
+    };
+    dtd.horizontal_active = 1280;
+    dtd.pixel_clock_khz = 74_250;
+    let reparsed = Edid::parse(&edid.to_bytes().unwrap()).unwrap();
+    let Descriptor::DetailedTiming(dtd) = &reparsed.base.descriptors[0] else {
+        panic!()
+    };
+    assert_eq!((dtd.horizontal_active, dtd.pixel_clock_khz), (1280, 74_250));
+    let Descriptor::DetailedTiming(dtd) = &mut edid.base.descriptors[0] else {
+        panic!()
+    };
+    dtd.horizontal_active = 4096;
+    assert!(edid.to_bytes().is_err());
+}
+
+#[test]
+fn cta_growth_cannot_overwrite_a_timing_even_if_its_last_byte_is_zero() {
+    let mut sample = EDID_FORCE_GBR24;
+    sample[128 + 59] = 0;
+    fix_checksum((&mut sample[128..]).try_into().unwrap());
+    let mut edid = Edid::parse(&sample).unwrap();
+    let ExtensionBlock::Cta861(cta) = &mut edid.extensions[0] else {
+        panic!()
+    };
+    // 127 - 42 - 18 = 67 bytes free. Growing by 68 would cut into the DTD.
+    for len in [31, 31, 3] {
+        cta.data_blocks.push(DataBlock::Unknown {
+            tag: 0,
+            payload: vec![0; len],
+        });
+    }
+    assert!(edid.to_bytes().is_err());
+}
+
+#[test]
 fn parses_base_only_sample() {
     let edid = Edid::parse(&EDID_600M_U2418).unwrap();
 
     assert_eq!(edid.base.manufacturer_id.0, "AOC");
     assert_eq!(edid.base.product_code, 0x2418);
-    assert_eq!(edid.base.extension_count, 0);
     assert_eq!(edid.extensions.len(), 0);
     assert!(matches!(
         edid.base.video_input_definition,
@@ -172,7 +349,6 @@ fn parses_cta_extension_blocks() {
     };
 
     assert_eq!(cta.revision, 3);
-    assert_eq!(cta.detailed_timing_offset, 42);
     assert!(matches!(cta.data_blocks[0], DataBlock::Video(_)));
     assert!(matches!(cta.data_blocks[1], DataBlock::Audio(_)));
     assert!(matches!(
@@ -253,7 +429,7 @@ fn parses_hdmi_vendor_specific_block_details() {
     };
 
     assert_eq!(vendor.oui, [0x03, 0x0c, 0x00]);
-    let hdmi = vendor.hdmi.as_ref().expect("expected HDMI vendor block");
+    let hdmi = vendor.hdmi().expect("expected HDMI vendor block");
     assert_eq!(hdmi.physical_address, [3, 0, 0, 0]);
     assert_eq!(hdmi.max_tmds_clock_mhz, Some(340));
     assert!(!hdmi.supports_ai);
@@ -278,12 +454,12 @@ fn keeps_non_hdmi_vendor_block_generic() {
         .collect();
 
     assert_eq!(vendor_blocks.len(), 2);
-    assert!(vendor_blocks[0].hdmi.is_some());
+    assert!(vendor_blocks[0].hdmi().is_some());
     assert_eq!(
-        vendor_blocks[0].hdmi.as_ref().unwrap().max_tmds_clock_mhz,
+        vendor_blocks[0].hdmi().unwrap().max_tmds_clock_mhz,
         Some(600)
     );
-    assert!(vendor_blocks[1].hdmi.is_none());
+    assert!(vendor_blocks[1].hdmi().is_none());
 }
 
 #[test]
@@ -414,22 +590,10 @@ fn adds_monitor_name_via_struct_api_when_slot_is_available() {
 
 #[test]
 fn rejects_product_update_when_no_descriptor_slot_is_available() {
-    let mut edid = Edid::parse(&EDID_600M_U2418).unwrap();
+    let mut edid = Edid::parse(&EDID_FORCE_GBR24).unwrap();
     edid.base.descriptors[2] = Descriptor::Unknown([
-        0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-        0x00, 0x00, 0x00,
+        0, 0, 0, 0xfe, 0, 65, 10, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32,
     ]);
-    edid.base.descriptors[3] = Descriptor::RangeLimits(edidkit::base::RangeLimits {
-        min_vertical_hz: 48,
-        max_vertical_hz: 75,
-        min_horizontal_khz: 30,
-        max_horizontal_khz: 83,
-        max_pixel_clock_mhz: 170,
-        raw: [
-            0x00, 0x00, 0x00, 0xfd, 0x00, 48, 75, 30, 83, 17, 0x00, 0x0a, 0x20, 0x20, 0x20, 0x20,
-            0x20, 0x20,
-        ],
-    });
     let mut product = edid.product();
     product.monitor_name = Some("U2418".to_owned());
 
@@ -621,7 +785,7 @@ fn updates_hdmi_max_tmds_clock_via_api() {
         panic!("expected vendor block");
     };
 
-    assert_eq!(vendor.hdmi.as_ref().unwrap().max_tmds_clock_mhz, Some(300));
+    assert_eq!(vendor.hdmi().unwrap().max_tmds_clock_mhz, Some(300));
 }
 
 #[test]
@@ -641,9 +805,10 @@ fn updates_hdmi_content_types_via_api() {
     let DataBlock::Vendor(vendor) = &cta.data_blocks[3] else {
         panic!("expected vendor block");
     };
-    let hdmi = vendor.hdmi.as_ref().unwrap();
+    let hdmi = vendor.hdmi().unwrap();
 
-    assert!(hdmi.hdmi_video_present);
+    assert!(!hdmi.hdmi_video_present);
+    assert_eq!(vendor.payload[4], 0x0d);
     assert!(hdmi.cnc_graphics);
     assert!(!hdmi.cnc_photo);
     assert!(hdmi.cnc_cinema);

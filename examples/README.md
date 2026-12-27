@@ -1,80 +1,33 @@
-# Examples
+# File examples
 
-This directory contains runnable example programs for `edidkit`.
+Run these commands from a checkout of [edidkit](../README.md). Both examples
+accept raw EDID binaries and use a built-in sample when invoked without arguments.
 
-## Available Examples
+## Inspect a display
 
-### `print_extensions`
-
-Inspect one EDID and print:
-
-- manufacturer ID
-- product code
-- hardware serial number (`serial_number`)
-- manufacture week/year
-- video input summary
-- monitor name descriptor
-- monitor serial descriptor
-- descriptor overview
-- extension count
-- CTA-861 blocks
-- DisplayID blocks
-
-Run with the built-in demo EDID:
+[`print_extensions`](print_extensions.rs) prints the base identity, descriptors,
+CTA-861 data blocks and DisplayID block summaries.
 
 ```bash
 cargo run --example print_extensions
-```
-
-Run with your own EDID file:
-
-```bash
 cargo run --example print_extensions -- input.edid
 ```
 
-`input.edid` means a path to a raw EDID binary file.
+## Rename a monitor
 
-### `edit_monitor_name`
+[`edit_monitor_name`](edit_monitor_name.rs) changes the name, reparses the
+encoded result, and prints the old and new names. The destination is overwritten.
 
-Read one EDID, print a summary, update the monitor name, save the new file, then print the updated summary.
+```bash
+cargo run --example edit_monitor_name -- input.edid output.edid "Desk HDMI"
+cargo run --example print_extensions -- output.edid
+```
 
-The summary includes:
-
-- manufacturer ID
-- product code
-- hardware serial number (`serial_number`)
-- manufacture week/year
-- video input summary
-- monitor name descriptor
-- monitor serial descriptor
-- descriptor overview
-- extension summary
-
-Run with the built-in demo EDID:
+With no arguments it writes `target/examples/edited-monitor-name.edid`
+using the name `RK-UHD-ALT`:
 
 ```bash
 cargo run --example edit_monitor_name
 ```
 
-Default built-in demo behavior:
-
-- input: built-in demo EDID
-- output: `target/examples/edited-monitor-name.edid`
-- new monitor name: `RK-UHD-ALT`
-
-Run with your own file paths and monitor name:
-
-```bash
-cargo run --example edit_monitor_name -- input.edid output.edid RK-UHD-ALT
-```
-
-Arguments:
-
-- `input.edid`: source EDID binary file
-- `output.edid`: destination EDID binary file
-- `RK-UHD-ALT`: new monitor name string
-
-## Notes
-
-- The examples are intended for demonstration and inspection workflows.
-- The built-in demo EDID is valid and can be used without preparing sample files first.
+For a multi-field edit, see the [identity example](../README.md#quick-start).

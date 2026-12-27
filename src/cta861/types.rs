@@ -14,7 +14,6 @@ pub struct AudioBlock {
 pub struct VendorBlock {
     pub oui: [u8; 3],
     pub payload: Vec<u8>,
-    pub hdmi: Option<HdmiVendorBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +40,11 @@ pub struct HdmiVendorBlock {
 }
 
 impl VendorBlock {
+    /// Decode the current payload on demand, including any low-level edits.
+    pub fn hdmi(&self) -> Option<HdmiVendorBlock> {
+        super::parse::parse_hdmi_vendor_block(self.oui, &self.payload)
+    }
+
     pub fn set_hdmi_max_tmds_clock_mhz(&mut self, mhz: u16) -> Result<(), EdidError> {
         if self.oui != [0x03, 0x0c, 0x00] {
             return Err(EdidError::ValidationError(
@@ -58,10 +62,6 @@ impl VendorBlock {
         }
         self.payload[3] = (mhz / 5) as u8;
 
-        if let Some(hdmi) = &mut self.hdmi {
-            hdmi.max_tmds_clock_mhz = Some(mhz);
-        }
-
         Ok(())
     }
 
@@ -78,22 +78,14 @@ impl VendorBlock {
             ));
         }
 
-        while self.payload.len() < 6 {
+        while self.payload.len() < 5 {
             self.payload.push(0);
         }
-        self.payload[4] |= 0x20;
-        self.payload[5] = (u8::from(graphics) << 0)
+        self.payload[4] = (self.payload[4] & 0xf0)
+            | u8::from(graphics)
             | (u8::from(photo) << 1)
             | (u8::from(cinema) << 2)
             | (u8::from(game) << 3);
-
-        if let Some(hdmi) = &mut self.hdmi {
-            hdmi.hdmi_video_present = true;
-            hdmi.cnc_graphics = graphics;
-            hdmi.cnc_photo = photo;
-            hdmi.cnc_cinema = cinema;
-            hdmi.cnc_game = game;
-        }
 
         Ok(())
     }
@@ -133,10 +125,9 @@ pub enum DataBlock {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cta861Extension {
     pub revision: u8,
-    pub detailed_timing_offset: u8,
     pub flags: u8,
     pub data_blocks: Vec<DataBlock>,
-    pub raw_block: Vec<u8>,
+    pub(crate) raw_block: Vec<u8>,
 }
 
 impl Cta861Extension {
@@ -181,17 +172,7 @@ impl Cta861Extension {
     }
 
     pub fn set_hdmi_max_tmds_clock_mhz(&mut self, mhz: u16) -> Result<(), EdidError> {
-        for block in &mut self.data_blocks {
-            if let DataBlock::Vendor(vendor) = block {
-                if vendor.oui == [0x03, 0x0c, 0x00] {
-                    return vendor.set_hdmi_max_tmds_clock_mhz(mhz);
-                }
-            }
-        }
-
-        Err(EdidError::ValidationError(
-            "HDMI vendor-specific block not present".to_owned(),
-        ))
+        self.hdmi_vendor_mut()?.set_hdmi_max_tmds_clock_mhz(mhz)
     }
 
     pub fn set_hdmi_content_types(
@@ -201,17 +182,20 @@ impl Cta861Extension {
         cinema: bool,
         game: bool,
     ) -> Result<(), EdidError> {
-        for block in &mut self.data_blocks {
-            if let DataBlock::Vendor(vendor) = block {
-                if vendor.oui == [0x03, 0x0c, 0x00] {
-                    return vendor.set_hdmi_content_types(graphics, photo, cinema, game);
-                }
-            }
-        }
+        self.hdmi_vendor_mut()?
+            .set_hdmi_content_types(graphics, photo, cinema, game)
+    }
 
-        Err(EdidError::ValidationError(
-            "HDMI vendor-specific block not present".to_owned(),
-        ))
+    fn hdmi_vendor_mut(&mut self) -> Result<&mut VendorBlock, EdidError> {
+        self.data_blocks
+            .iter_mut()
+            .find_map(|block| match block {
+                DataBlock::Vendor(vendor) if vendor.oui == [0x03, 0x0c, 0x00] => Some(vendor),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                EdidError::ValidationError("HDMI vendor-specific block not present".into())
+            })
     }
 
     fn video_block_mut(&mut self) -> Option<&mut VideoBlock> {

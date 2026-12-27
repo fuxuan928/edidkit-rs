@@ -12,7 +12,8 @@ pub(crate) fn parse_cta861_extension(block: &[u8]) -> Result<Cta861Extension, Ed
     }
 
     let offset = usize::from(block[2]);
-    if !(4..=127).contains(&offset) {
+    let empty = offset == 0 && block[4..127].iter().all(|&b| b == 0);
+    if !empty && !(4..=127).contains(&offset) {
         return Err(EdidError::ParseError(format!(
             "invalid CTA detailed timing offset {offset}"
         )));
@@ -53,7 +54,6 @@ pub(crate) fn parse_cta861_extension(block: &[u8]) -> Result<Cta861Extension, Ed
 
     Ok(Cta861Extension {
         revision: block[1],
-        detailed_timing_offset: block[2],
         flags: block[3],
         data_blocks,
         raw_block: block.to_vec(),
@@ -61,19 +61,15 @@ pub(crate) fn parse_cta861_extension(block: &[u8]) -> Result<Cta861Extension, Ed
 }
 
 fn parse_audio_block(payload: &[u8]) -> Result<DataBlock, EdidError> {
-    if payload.len() % 3 != 0 {
+    let (descriptors, remainder) = payload.as_chunks::<3>();
+    if !remainder.is_empty() {
         return Err(EdidError::ParseError(
             "audio data block length must be divisible by 3".to_owned(),
         ));
     }
 
-    let descriptors = payload
-        .chunks_exact(3)
-        .map(|chunk| [chunk[0], chunk[1], chunk[2]])
-        .collect();
-
     Ok(DataBlock::Audio(AudioBlock {
-        short_audio_descriptors: descriptors,
+        short_audio_descriptors: descriptors.to_vec(),
     }))
 }
 
@@ -87,7 +83,6 @@ fn parse_vendor_block(payload: &[u8]) -> Result<DataBlock, EdidError> {
     Ok(DataBlock::Vendor(VendorBlock {
         oui: [payload[0], payload[1], payload[2]],
         payload: payload[3..].to_vec(),
-        hdmi: parse_hdmi_vendor_block([payload[0], payload[1], payload[2]], &payload[3..]),
     }))
 }
 
@@ -98,7 +93,7 @@ fn parse_extended_tag_block(payload: &[u8]) -> Result<DataBlock, EdidError> {
         ));
     }
 
-    if payload[0] == 0x06 {
+    if payload[0] == 0x06 && payload.len() <= 6 {
         return parse_hdr_static_metadata_block(&payload[1..]);
     }
 
@@ -124,15 +119,15 @@ fn parse_hdr_static_metadata_block(payload: &[u8]) -> Result<DataBlock, EdidErro
     }))
 }
 
-fn parse_hdmi_vendor_block(oui: [u8; 3], payload: &[u8]) -> Option<HdmiVendorBlock> {
-    if oui != [0x03, 0x0c, 0x00] || payload.len() < 3 {
+pub(super) fn parse_hdmi_vendor_block(oui: [u8; 3], payload: &[u8]) -> Option<HdmiVendorBlock> {
+    if oui != [0x03, 0x0c, 0x00] || payload.len() < 2 {
         return None;
     }
 
-    let feature_flags = payload[2];
+    let feature_flags = payload.get(2).copied().unwrap_or(0);
     let capabilities = payload.get(4).copied().unwrap_or(0);
-    let content_types = payload.get(5).copied().unwrap_or(0);
-    let mut next_index = 6usize;
+    let content_types = capabilities;
+    let mut next_index = 5usize;
     let latency_fields_present = (capabilities & 0x80) != 0;
     let interlaced_latency_fields_present = (capabilities & 0x40) != 0;
     let hdmi_video_present = (capabilities & 0x20) != 0;

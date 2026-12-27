@@ -73,6 +73,9 @@ fn print_base_summary(edid: &Edid) {
     println!("manufacturer: {}", edid.base.manufacturer_id.0);
     println!("product code: 0x{:04x}", edid.base.product_code);
     println!("serial number: 0x{:08x}", edid.base.serial_number);
+    if let Some((width, height)) = edid.identity().size_mm {
+        println!("display size: {width} × {height} mm");
+    }
     println!(
         "manufacture date: week {} year {}",
         edid.base.manufacture_date.week, edid.base.manufacture_date.year
@@ -124,7 +127,7 @@ fn print_cta_extension(index: usize, cta: &edidkit::cta861::Cta861Extension) {
             ),
             DataBlock::Vendor(vendor) => {
                 println!("  - vendor OUI: {:02x?}", vendor.oui);
-                if let Some(hdmi) = &vendor.hdmi {
+                if let Some(hdmi) = vendor.hdmi() {
                     println!(
                         "    HDMI VSDB: max TMDS {:?} MHz, video_present {}",
                         hdmi.max_tmds_clock_mhz, hdmi.hdmi_video_present
